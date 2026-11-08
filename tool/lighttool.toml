@@ -1,0 +1,9 @@
+[tool]
+id = "io.github.sevgjan.reminders"
+label = "Reminders"
+versionCode = 1
+versionName = "0.1.0"
+permissions = ["android.permission.POST_NOTIFICATIONS", "android.permission.VIBRATE"]
+capabilities = []
+serverPackage = "com.lightos"
+orientation = "portrait"
