@@ -14,6 +14,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
@@ -30,7 +31,8 @@ private val HANDOFF = 20.minutes
 
 @LightJob(CHECK_JOB)
 val checkReminders: LightJobHandler = { context, input ->
-    Alerts.run(context, waiter = input.flag("waiter"))
+    val action = input.value("alert_action")
+    if (action != null) Alerts.onAlertAction(context, action) else Alerts.run(context, waiter = input.flag("waiter"))
     LightJobResult.Success(outputFilePath = null, message = null)
 }
 
@@ -40,7 +42,17 @@ val checkReminders: LightJobHandler = { context, input ->
  */
 internal fun Map<String, String>.flag(key: String): Boolean = this[key] == "true" || this[key] == "$key=true"
 
+internal fun Map<String, String>.value(key: String): String? = this[key]?.removePrefix("$key=")
+
+/** Sideload builds plan alarms this far ahead; opening the tool or any alert tops them up again. */
+private val PLAN_AHEAD = 30.days
+private const val MAX_ALARMS = 200
+private const val ALARM_GROUP = "reminders"
+
 /**
+ * Sideload builds (with the alerts module) set one exact alarm per reminder time and do nothing in
+ * between: no waiting job holding the phone awake. A periodic check runs only when the morning summary is on.
+ *
  * Notifications at the minute, with the tool closed. The SDK has no exact alarms, only one-time and
  * periodic (15 min) work, so this is the Pray tool's approach: a periodic run checks what's next;
  * when a reminder is near, a one-time run waits for it inside the job (chaining itself when the wait
@@ -49,8 +61,38 @@ internal fun Map<String, String>.flag(key: String): Boolean = this[key] == "true
 object Alerts {
     suspend fun schedule(context: SealedLightContext) {
         LightWork.cancel(context, CHECK_JOB) // the untagged periodic job of the first test builds
+        if (FullScreen.available) {
+            LightWork.cancel(context, WAITER_TAG)
+            val summaryOn = ReminderStore(context.dataStore).summary.first().time != null
+            if (summaryOn) {
+                LightWork.enqueuePeriodic(context, CHECK_JOB, repeatInterval = 15.minutes, tag = PERIODIC_TAG)
+            } else {
+                LightWork.cancel(context, PERIODIC_TAG)
+            }
+            planAlarms(context)
+            return
+        }
         LightWork.enqueuePeriodic(context, CHECK_JOB, repeatInterval = 15.minutes, tag = PERIODIC_TAG)
         armWaiter(context)
+    }
+
+    /** Replaces the exact alarms with one per upcoming reminder time (sideload builds). */
+    private suspend fun planAlarms(context: SealedLightContext) {
+        val now = System.currentTimeMillis()
+        val plan = ReminderLogic.upcomingAlerts(
+            ReminderStore(context.dataStore).reminders.first(), now, now + PLAN_AHEAD.inWholeMilliseconds, ZoneId.systemDefault(),
+        ).take(MAX_ALARMS)
+        val texts = plan.map { (_, due) -> describe(due) }
+        FullScreen.schedule(
+            group = ALARM_GROUP,
+            ids = texts.map { it.id },
+            times = plan.map { it.first },
+            titles = texts.map { it.title },
+            bigs = texts.map { it.big },
+            texts = texts.map { it.text },
+            actions = ALERT_ACTIONS,
+            job = CHECK_JOB,
+        )
     }
 
     /** Starts a waiting run unless one is already queued or waiting (enqueueing replaces, which would cancel it). */
@@ -68,6 +110,13 @@ object Alerts {
         suspend fun nextWait(): Duration? {
             val now = System.currentTimeMillis()
             return ReminderLogic.nextAlert(store.reminders.first(), now, zone)?.let { (it - now).milliseconds }
+        }
+        if (FullScreen.available) {
+            // Alarms do the exact-minute work. This run only brings the morning summary and plans again;
+            // the two minutes keep it from alerting a reminder whose alarm is firing right now.
+            check(context, System.currentTimeMillis() - 2.minutes.inWholeMilliseconds)
+            planAlarms(context)
+            return
         }
         if (!waiter) {
             // A later periodic run hands it off if nothing is near yet.
@@ -126,9 +175,61 @@ object Alerts {
 
     fun clear(context: SealedLightContext) = context.notifications.cancel()
 
+    /**
+     * From the full-screen alert: "DONE:<ids>" checks those reminders off; "SNOOZED:<ids>" is a snooze
+     * coming due, shown again only for reminders still open and due (not checked off, deleted, or moved later).
+     */
+    suspend fun onAlertAction(context: SealedLightContext, action: String) {
+        val (label, idList) = action.split(":", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        val ids = idList.split(",").mapNotNull { it.toLongOrNull() }.toSet()
+        val store = ReminderStore(context.dataStore)
+        val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
+        when (label) {
+            "FIRED" -> {
+                // An alarm showed these: don't alert them again, and keep the plan topped up.
+                store.update { all -> all.map { r -> if (r.id in ids) ReminderLogic.dueAt(r, zone)?.let { r.copy(alerted = it) } ?: r else r } }
+                if (FullScreen.available) planAlarms(context)
+            }
+            "DONE" -> {
+                val today = ReminderLogic.localDate(now, zone)
+                store.update { all -> all.map { if (it.id in ids && !it.done) ReminderLogic.complete(it, today, now) else it } }
+                if (FullScreen.available) planAlarms(context) // a repeating reminder moved to its next date
+            }
+            "SNOOZED" -> {
+                val still = store.reminders.first().filter { r ->
+                    r.id in ids && !r.done && ReminderLogic.dueAt(r, zone)?.let { it <= now } == true
+                }
+                if (still.isNotEmpty()) post(context, still)
+            }
+        }
+    }
+
+    /** Due reminders go full screen when the sideload alerts module is present. */
+    private fun alertFullScreen(reminders: List<Reminder>): Boolean {
+        val a = describe(reminders)
+        return FullScreen.show(a.id, a.title, a.big, a.text, ALERT_ACTIONS, CHECK_JOB)
+    }
+
+    private val ALERT_ACTIONS = listOf("DONE", "SNOOZE", "CLOSE")
+
+    /** What the full-screen alert says for reminders due together. */
+    private class AlertText(val id: String, val title: String, val big: String, val text: String)
+
+    private fun describe(reminders: List<Reminder>): AlertText {
+        val one = reminders.singleOrNull()
+        return AlertText(
+            id = reminders.joinToString(",") { it.id.toString() },
+            title = one?.title ?: "${reminders.size} reminders",
+            big = one?.time ?: reminders.mapNotNull { it.time }.maxOrNull().orEmpty(),
+            text = if (one != null) "" else reminders.joinToString(", ") { it.title },
+        )
+    }
+
     // POST_NOTIFICATIONS is requested when the tool opens; without it Android drops the post.
     @SuppressLint("MissingPermission")
     private fun post(context: SealedLightContext, reminders: List<Reminder>, title: String? = null) {
+        if (title == null && alertFullScreen(reminders)) return
         val heading = title ?: if (reminders.size == 1) reminders[0].title else "${reminders.size} reminders"
         val text = if (reminders.size == 1 && title == null) {
             reminders[0].time ?: "Reminder"

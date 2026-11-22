@@ -115,6 +115,7 @@ class HomeScreen(private val sealedActivity: SealedLightActivity) : LightScreen<
         val permissionLauncher = rememberPermissionRequestLauncher(Manifest.permission.POST_NOTIFICATIONS)
 
         LaunchedEffect(Unit) {
+            if (FullScreen.available) return@LaunchedEffect // sideload: granted with adb; LightOS would only say "Not allowed"
             val granted = checkPermission(Manifest.permission.POST_NOTIFICATIONS).asKotlinResult
                 .map { it.permissionResult == LightServiceMethod.GetPermission.Result.Granted }
                 .getOrDefault(true)

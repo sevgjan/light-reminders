@@ -51,6 +51,17 @@ object ReminderLogic {
     fun nextAlert(list: List<Reminder>, now: Long, zone: ZoneId): Long? =
         list.filter { !it.done }.mapNotNull { dueAt(it, zone) }.filter { it > now }.minOrNull()
 
+    /**
+     * Alerts still to come until [until], for exact alarms: open reminders with a date and time, not yet
+     * alerted for that moment, grouped by moment (reminders due in the same minute alert together), earliest first.
+     */
+    fun upcomingAlerts(list: List<Reminder>, now: Long, until: Long, zone: ZoneId): List<Pair<Long, List<Reminder>>> =
+        list.filter { !it.done }
+            .mapNotNull { r -> dueAt(r, zone)?.takeIf { it > now && it <= until && r.alerted != it }?.let { it to r } }
+            .groupBy({ it.first }, { it.second })
+            .toSortedMap()
+            .map { (at, rs) -> at to rs.sortedBy { it.id } }
+
     /** TODAY: open reminders due today or earlier, by date then time (no time first). */
     fun today(list: List<Reminder>, today: LocalDate): List<Reminder> =
         list.filter { r -> !r.done && r.localDate?.let { !it.isAfter(today) } == true }.sortedWith(byDue)

@@ -54,7 +54,7 @@ class TextEditorScreen(
                     onBack = { goBack() },
                     submitLabel = "",
                     singleLine = true,
-                    initialCaps = initialValue.isEmpty(),
+                    autoCapitalize = initialValue.isEmpty(),
                     modifier = Modifier.background(LightThemeTokens.colors.background),
                 )
                 // Swallow taps on the editor's own submit bar, so a near-miss on the spacebar does nothing.

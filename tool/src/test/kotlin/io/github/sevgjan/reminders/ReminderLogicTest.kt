@@ -22,6 +22,18 @@ class ReminderLogicTest {
     private val list = listOf(later, someday, milk, call, old)
 
     @Test
+    fun plansAlarmsForUpcomingAlertsOnly() {
+        val twin = Reminder(6, "Twin", date = "2026-11-09", time = "14:30")
+        val done = Reminder(7, "Done", date = "2026-11-10", time = "08:00", done = true)
+        val seen = Reminder(8, "Seen", date = "2026-11-10", time = "09:00", alerted = at(9, 0, today.plusDays(1)))
+        val far = Reminder(9, "Far", date = "2027-03-01", time = "09:00")
+        val all = list + listOf(twin, done, seen, far)
+        val plan = ReminderLogic.upcomingAlerts(all, at(10, 0), at(10, 0) + 30L * 86_400_000, zone)
+        // Same minute groups together; no date, no time, done, already alerted, past and beyond the horizon are left out.
+        assertEquals(listOf(at(14, 30) to listOf(milk, twin), at(9, 0, today.plusDays(3)) to listOf(later)), plan)
+    }
+
+    @Test
     fun alertsOnceWhenDue() {
         assertEquals(emptyList(), ReminderLogic.dueForAlert(list, at(14, 29), zone))
         val due = ReminderLogic.dueForAlert(list, at(14, 30), zone)
