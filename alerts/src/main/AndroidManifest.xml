@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Granted by appops for sideloads; lets the alert open while another tool is in use. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application>
+        <provider
+            android:name="io.github.sevgjan.alerts.AlertsInit"
+            android:authorities="${applicationId}.alerts-init"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.sevgjan.alerts.AlertActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.alert"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
+        <!-- Snooze: brings the same alert back. -->
+        <receiver
+            android:name="io.github.sevgjan.alerts.SnoozeReceiver"
+            android:exported="false" />
+
+        <!-- Scheduled alerts: one exact alarm each. -->
+        <receiver
+            android:name="io.github.sevgjan.alerts.AlarmReceiver"
+            android:exported="false" />
+
+        <!-- Reboots and app updates clear alarms; set them again. -->
+        <receiver
+            android:name="io.github.sevgjan.alerts.RearmReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

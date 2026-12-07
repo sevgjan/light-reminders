@@ -2,8 +2,8 @@ package io.github.sevgjan.reminders
 
 /**
  * Full-screen alerts hook. This stub does nothing, so on Light's builder the caller posts a plain SDK
- * notification. Sideload builds (ALERTS=1 tools/dev.sh) swap in a version that calls the
- * sideload-only alerts module (tools/alerts), which wakes the screen with a full-screen alert.
+ * notification. Sideload builds swap in alerts/bridge/FullScreen.kt, which calls the sideload-only
+ * alerts module (alerts/), which wakes the screen with a full-screen alert.
  *
  * Buttons: SNOOZE (15, 30 or 60 minutes) and CLOSE are handled by the module; any other label comes back to [job] as
  * input `alert_action` = "LABEL:id".
