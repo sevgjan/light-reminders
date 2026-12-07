@@ -22,6 +22,18 @@ class ReminderLogicTest {
     private val list = listOf(later, someday, milk, call, old)
 
     @Test
+    fun aDailyReminderAlertsEveryDayEvenWhenNotCheckedOff() {
+        // Due on the 7th at 13:00, alerted then, never checked off.
+        val daily = Reminder(10, "Pills", date = "2026-11-07", time = "13:00", repeat = Repeat.DAILY, alerted = at(13, 0, today.minusDays(2)))
+        val plan = ReminderLogic.upcomingAlerts(listOf(daily), at(10, 0), at(10, 0) + 3L * 86_400_000, zone)
+        assertEquals((0L..2).map { at(13, 0, today.plusDays(it)) to listOf(daily) }, plan)
+        // Missed ones are caught once, for the latest time only.
+        assertEquals(listOf(daily), ReminderLogic.dueForAlert(listOf(daily), at(14, 0), zone))
+        assertEquals(emptyList(), ReminderLogic.dueForAlert(listOf(daily.copy(alerted = at(13, 0))), at(14, 0), zone))
+        assertEquals(at(13, 0, today.plusDays(1)), ReminderLogic.nextAlert(listOf(daily), at(14, 0), zone))
+    }
+
+    @Test
     fun plansAlarmsForUpcomingAlertsOnly() {
         val twin = Reminder(6, "Twin", date = "2026-11-09", time = "14:30")
         val done = Reminder(7, "Done", date = "2026-11-10", time = "08:00", done = true)
@@ -122,5 +134,14 @@ class ReminderLogicTest {
         assertTrue(mapOf("waiter" to "true").flag("waiter"))
         assertTrue(mapOf("waiter" to "waiter=true").flag("waiter"))
         assertEquals(false, emptyMap<String, String>().flag("waiter"))
+    }
+
+    @Test
+    fun summaryAlarmIsTheNextUnsentSummaryTime() {
+        val day = today.toString()
+        assertEquals(at(8, 0), Alerts.nextSummary(at(7, 0), zone, Summary.EIGHT, null))
+        assertEquals(at(8, 0, today.plusDays(1)), Alerts.nextSummary(at(9, 0), zone, Summary.EIGHT, null))
+        assertEquals(at(8, 0, today.plusDays(1)), Alerts.nextSummary(at(7, 0), zone, Summary.EIGHT, day))
+        assertNull(Alerts.nextSummary(at(7, 0), zone, Summary.OFF, null))
     }
 }

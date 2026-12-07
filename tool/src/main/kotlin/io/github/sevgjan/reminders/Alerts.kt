@@ -44,14 +44,17 @@ internal fun Map<String, String>.flag(key: String): Boolean = this[key] == "true
 
 internal fun Map<String, String>.value(key: String): String? = this[key]?.removePrefix("$key=")
 
+/** The alarm that brings the morning summary: no screen of its own, it only runs the job. */
+private const val SUMMARY_ALARM = "summary"
+
 /** Sideload builds plan alarms this far ahead; opening the tool or any alert tops them up again. */
 private val PLAN_AHEAD = 30.days
 private const val MAX_ALARMS = 200
 private const val ALARM_GROUP = "reminders"
 
 /**
- * Sideload builds (with the alerts module) set one exact alarm per reminder time and do nothing in
- * between: no waiting job holding the phone awake. A periodic check runs only when the morning summary is on.
+ * Sideload builds (with the alerts module) set one exact alarm per reminder time, plus one for the
+ * morning summary, and do nothing in between: no periodic check, no waiting job holding the phone awake.
  *
  * Notifications at the minute, with the tool closed. The SDK has no exact alarms, only one-time and
  * periodic (15 min) work, so this is the Pray tool's approach: a periodic run checks what's next;
@@ -63,12 +66,7 @@ object Alerts {
         LightWork.cancel(context, CHECK_JOB) // the untagged periodic job of the first test builds
         if (FullScreen.available) {
             LightWork.cancel(context, WAITER_TAG)
-            val summaryOn = ReminderStore(context.dataStore).summary.first().time != null
-            if (summaryOn) {
-                LightWork.enqueuePeriodic(context, CHECK_JOB, repeatInterval = 15.minutes, tag = PERIODIC_TAG)
-            } else {
-                LightWork.cancel(context, PERIODIC_TAG)
-            }
+            LightWork.cancel(context, PERIODIC_TAG) // the summary has its own alarm now
             planAlarms(context)
             return
         }
@@ -76,17 +74,24 @@ object Alerts {
         armWaiter(context)
     }
 
-    /** Replaces the exact alarms with one per upcoming reminder time (sideload builds). */
+    /** Replaces the exact alarms with one per upcoming reminder time and the next summary (sideload builds). */
     private suspend fun planAlarms(context: SealedLightContext) {
+        val store = ReminderStore(context.dataStore)
         val now = System.currentTimeMillis()
-        val plan = ReminderLogic.upcomingAlerts(
-            ReminderStore(context.dataStore).reminders.first(), now, now + PLAN_AHEAD.inWholeMilliseconds, ZoneId.systemDefault(),
-        ).take(MAX_ALARMS)
-        val texts = plan.map { (_, due) -> describe(due) }
+        val zone = ZoneId.systemDefault()
+        val plan = ReminderLogic.upcomingAlerts(store.reminders.first(), now, now + PLAN_AHEAD.inWholeMilliseconds, zone).take(MAX_ALARMS)
+        // Each moment gets its own id, so a daily reminder's alarms for the coming days don't replace each other.
+        var texts = plan.map { (at, due) -> describe(due).let { it.copy(id = "$at/${it.id}") } }
+        var times = plan.map { it.first }
+        nextSummary(now, zone, store.summary.first(), store.summarySentOn())?.let { at ->
+            // No title: the alerts module shows nothing and only runs the job, which posts the summary.
+            texts = texts + AlertText(SUMMARY_ALARM, "", "", "")
+            times = times + at
+        }
         FullScreen.schedule(
             group = ALARM_GROUP,
             ids = texts.map { it.id },
-            times = plan.map { it.first },
+            times = times,
             titles = texts.map { it.title },
             bigs = texts.map { it.big },
             texts = texts.map { it.text },
@@ -112,10 +117,9 @@ object Alerts {
             return ReminderLogic.nextAlert(store.reminders.first(), now, zone)?.let { (it - now).milliseconds }
         }
         if (FullScreen.available) {
-            // Alarms do the exact-minute work. This run only brings the morning summary and plans again;
-            // the two minutes keep it from alerting a reminder whose alarm is firing right now.
-            check(context, System.currentTimeMillis() - 2.minutes.inWholeMilliseconds)
+            // Alarms do the exact-minute work; a periodic run left over from an older build plans and stops itself.
             planAlarms(context)
+            LightWork.cancel(context, PERIODIC_TAG)
             return
         }
         if (!waiter) {
@@ -147,12 +151,19 @@ object Alerts {
         val list = store.reminders.first()
         val due = ReminderLogic.dueForAlert(list, now, zone)
         if (due.isNotEmpty()) {
-            val ids = due.associate { it.id to ReminderLogic.dueAt(it, zone) }
+            val ids = due.associate { it.id to ReminderLogic.lastDue(it, now, zone) }
             store.update { all -> all.map { r -> ids[r.id]?.let { r.copy(alerted = it) } ?: r } }
             post(context, due)
             return true
         }
+        return postSummary(context, now)
+    }
 
+    /** Posts the morning summary if it's time and it hasn't gone out today. Returns true if it posted. */
+    private suspend fun postSummary(context: SealedLightContext, now: Long): Boolean {
+        val store = ReminderStore(context.dataStore)
+        val zone = ZoneId.systemDefault()
+        val list = store.reminders.first()
         val moment = Instant.ofEpochMilli(now).atZone(zone)
         val today = moment.toLocalDate()
         val time = moment.toLocalTime()
@@ -173,6 +184,15 @@ object Alerts {
         return ReminderLogic.today(list, today)
     }
 
+    /** When the summary alarm should next go off: today at its time if that's still ahead and unsent, else tomorrow. */
+    fun nextSummary(now: Long, zone: ZoneId, summary: Summary, sentOn: String?): Long? {
+        val at = summary.time?.let(LocalTime::parse) ?: return null
+        val moment = Instant.ofEpochMilli(now).atZone(zone)
+        val today = moment.toLocalDate()
+        val day = if (sentOn == today.toString() || !moment.toLocalTime().isBefore(at)) today.plusDays(1) else today
+        return day.atTime(at).atZone(zone).toInstant().toEpochMilli()
+    }
+
     fun clear(context: SealedLightContext) = context.notifications.cancel()
 
     /**
@@ -180,15 +200,25 @@ object Alerts {
      * coming due, shown again only for reminders still open and due (not checked off, deleted, or moved later).
      */
     suspend fun onAlertAction(context: SealedLightContext, action: String) {
-        val (label, idList) = action.split(":", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-        val ids = idList.split(",").mapNotNull { it.toLongOrNull() }.toSet()
+        val (label, alertId) = action.split(":", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+        // Alarm ids are "moment/id,id"; older ones, and notifications, are just the ids.
+        val moment = alertId.substringBefore("/", "").toLongOrNull()
+        val ids = alertId.substringAfter("/").split(",").mapNotNull { it.toLongOrNull() }.toSet()
         val store = ReminderStore(context.dataStore)
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
+        if (label == "FIRED" && alertId == SUMMARY_ALARM) {
+            // Catch up anything missed while the phone was off (the two minutes leave alone a reminder whose
+            // own alarm is going off right now), then the summary, then the next day's alarm.
+            check(context, now - 2.minutes.inWholeMilliseconds)
+            postSummary(context, now)
+            planAlarms(context)
+            return
+        }
         when (label) {
             "FIRED" -> {
                 // An alarm showed these: don't alert them again, and keep the plan topped up.
-                store.update { all -> all.map { r -> if (r.id in ids) ReminderLogic.dueAt(r, zone)?.let { r.copy(alerted = it) } ?: r else r } }
+                store.update { all -> all.map { r -> if (r.id in ids) (moment ?: ReminderLogic.lastDue(r, now, zone))?.let { r.copy(alerted = it) } ?: r else r } }
                 if (FullScreen.available) planAlarms(context)
             }
             "DONE" -> {
@@ -214,7 +244,7 @@ object Alerts {
     private val ALERT_ACTIONS = listOf("DONE", "SNOOZE", "CLOSE")
 
     /** What the full-screen alert says for reminders due together. */
-    private class AlertText(val id: String, val title: String, val big: String, val text: String)
+    private data class AlertText(val id: String, val title: String, val big: String, val text: String)
 
     private fun describe(reminders: List<Reminder>): AlertText {
         val one = reminders.singleOrNull()

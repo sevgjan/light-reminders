@@ -42,14 +42,31 @@ object ReminderLogic {
         return LocalDateTime.of(date, time).atZone(zone).toInstant().toEpochMilli()
     }
 
-    /** Open reminders whose alert time has come and that haven't alerted for it yet. */
+    /**
+     * Every moment [r] alerts at, earliest first: its due time, then for a repeating reminder each later
+     * date at the same time. A repeating reminder keeps alerting every day (week, month) whether or not the
+     * last one was checked off; checking it off only moves its date on.
+     */
+    fun occurrences(r: Reminder, zone: ZoneId): Sequence<Long> {
+        val date = r.localDate ?: return emptySequence()
+        val time = r.localTime ?: return emptySequence()
+        fun at(d: LocalDate) = LocalDateTime.of(d, time).atZone(zone).toInstant().toEpochMilli()
+        if (r.repeat == Repeat.NEVER) return sequenceOf(at(date))
+        // Steps from the original date, so a reminder on the 31st doesn't drift after a short month.
+        return generateSequence(0L) { it + 1 }.map { at(advance(date, r.repeat, it)) }
+    }
+
+    /** The latest moment at or before [now] that [r] alerts at. */
+    fun lastDue(r: Reminder, now: Long, zone: ZoneId): Long? = occurrences(r, zone).takeWhile { it <= now }.lastOrNull()
+
+    /** Open reminders whose latest alert time has come and that haven't alerted for it yet. */
     fun dueForAlert(list: List<Reminder>, now: Long, zone: ZoneId): List<Reminder> =
-        list.filter { r -> !r.done && dueAt(r, zone)?.let { it <= now && r.alerted != it } == true }
-            .sortedBy { dueAt(it, zone) }
+        list.filter { r -> !r.done && lastDue(r, now, zone)?.let { r.alerted != it } == true }
+            .sortedBy { lastDue(it, now, zone) }
 
     /** Earliest alert still to come, for the in-app timer. */
     fun nextAlert(list: List<Reminder>, now: Long, zone: ZoneId): Long? =
-        list.filter { !it.done }.mapNotNull { dueAt(it, zone) }.filter { it > now }.minOrNull()
+        list.filter { !it.done }.mapNotNull { r -> occurrences(r, zone).firstOrNull { it > now } }.minOrNull()
 
     /**
      * Alerts still to come until [until], for exact alarms: open reminders with a date and time, not yet
@@ -57,7 +74,7 @@ object ReminderLogic {
      */
     fun upcomingAlerts(list: List<Reminder>, now: Long, until: Long, zone: ZoneId): List<Pair<Long, List<Reminder>>> =
         list.filter { !it.done }
-            .mapNotNull { r -> dueAt(r, zone)?.takeIf { it > now && it <= until && r.alerted != it }?.let { it to r } }
+            .flatMap { r -> occurrences(r, zone).dropWhile { it <= now }.takeWhile { it <= until }.filter { r.alerted != it }.map { it to r } }
             .groupBy({ it.first }, { it.second })
             .toSortedMap()
             .map { (at, rs) -> at to rs.sortedBy { it.id } }
