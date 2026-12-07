@@ -33,7 +33,7 @@ You need a computer with [adb](https://developer.android.com/tools/releases/plat
    adb shell appops set io.github.sevgjan.reminders SYSTEM_ALERT_WINDOW allow
    ```
 
-   The second line lets it post alerts, which LightOS doesn't yet let tools ask for. The third lets an alert open over another app you're using.
+   The second line lets it post alerts. The third lets an alert open over another app you're using.
 3. Open Reminders once, so it sets its alarms. After that it keeps them set by itself, through restarts too.
 
 ## How the sideload build alerts
@@ -48,7 +48,7 @@ The Light SDK has no exact-time alarms yet. The Tool Library build gets close th
 
 ## Privacy
 
-Everything stays on the phone. No network permission, no account, no analytics. The Tool Library build asks for notifications and vibration; the sideload build adds exact alarms, full-screen alerts, drawing over apps (only to open an alert), and starting after a restart (to set its alarms again).
+No account, no tracking, no analytics, no ads, and no network access. Your reminders stay on the phone. The Tool Library build asks for notifications and vibration; the sideload build adds exact alarms, full-screen alerts, drawing over apps (only to open an alert), and starting after a restart (to set its alarms again).
 
 ## Build
 
